@@ -1,11 +1,16 @@
-import matplotlib.pyplot as plt
+from pathlib import Path
+
+from training_plots import plot_learning_curves
+import matplotlib.image as mpimg
+import numpy as np
+import tensorflow as tf
 from tensorflow.keras.layers import Conv2D
 from tensorflow.keras.layers import Dense
 from tensorflow.keras.layers import Flatten
 from tensorflow.keras.models import Sequential
 from tensorflow.keras.optimizers import Adam
 
-from data_processing import batch_generator
+from data_processing import batch_generator, img_preprocess_no_imread
 
 
 def nvidia_model():
@@ -35,13 +40,4 @@ def train_and_test_model(model, X_train, y_train, X_valid, y_valid):
                         validation_data=batch_generator(X_valid, y_valid, 100, 0), validation_steps=100, verbose=1,
                         shuffle=1)
     model.save('basic_augmented_nvidia_model.keras')
-    # This is a regression problem so accuracy is not an appropriate metric
-    # You would have to get the steering angle exactly right for it to be
-    # counted as accurate. As there are an infinite number of steering angles
-    # this is almost impossible. Plot the loss instead
-    plt.plot(history.history['loss'])
-    plt.plot(history.history['val_loss'])
-    plt.legend(['training', 'validation'])
-    plt.title('Loss')
-    plt.xlabel('Epoch')
-    plt.show()
+    plot_learning_curves(history.history)

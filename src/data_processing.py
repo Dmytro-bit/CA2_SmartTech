@@ -32,13 +32,6 @@ def img_random_brightness(image_to_brighten):
     return bright_image
 
 
-def img_random_flip(image_to_flip, steering_angle):
-    # 1 - flip horizontal, 0, vertical, -1 combo of both
-    flipped_image = cv2.flip(image_to_flip, 1)
-    steering_angle = - steering_angle
-    return flipped_image, steering_angle
-
-
 def random_augment(image_to_augment, steering_angle):
     augment_image = mpimg.imread(image_to_augment)
     if np.random.rand() < 0.5:
@@ -47,8 +40,6 @@ def random_augment(image_to_augment, steering_angle):
         augment_image = pan(augment_image)
     if np.random.rand() < 0.5:
         augment_image = img_random_brightness(augment_image)
-    if np.random.rand() < 0.5:
-        augment_image, steering_angle = img_random_flip(augment_image, steering_angle)
     return augment_image, steering_angle
 
 

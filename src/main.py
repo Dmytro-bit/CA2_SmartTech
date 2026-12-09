@@ -5,15 +5,17 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import train_test_split
+import tensorflow as tf
 from sklearn.utils import shuffle
 
 from model import nvidia_model, train_and_test_model
+from training_plots import save_plot
 from utils import display_augmented_and_original
+from sklearn.model_selection import train_test_split
 
 DATADIR = Path(__file__).resolve().parent.parent / "data"
 num_bins = 25
-samples_per_bin = 500
+samples_per_bin = 1000
 
 
 def path_leaf(path):
@@ -25,8 +27,10 @@ def bin_and_plot_data(data):
     hist, bins = np.histogram(data['steering'], num_bins)
     print(bins)
     centre = (bins[:-1] + bins[1:]) * 0.5
-    plt.bar(centre, hist, width=0.05)
-    plt.show()
+    fig, ax = plt.subplots()
+    ax.bar(centre, hist, width=0.05)
+    ax.set(title="Recorded steering", xlabel="Steering", ylabel="Frames")
+    save_plot(fig, "steering_distribution.png")
     return bins, centre
 
 
@@ -73,16 +77,24 @@ def main():
     balanced_data = balance_data(data, bins)
     plot_balanced_data(balanced_data, centre)
     X_train, X_valid, y_train, y_valid, image_paths = split_data(balanced_data)
-    model = nvidia_model()
+    strategy = tf.distribute.get_strategy()
+    if len(tf.config.get_visible_devices("GPU")) > 1:
+        strategy = tf.distribute.MirroredStrategy()
+    print(f"Training replicas: {strategy.num_replicas_in_sync}", flush=True)
+    with strategy.scope():
+        model = nvidia_model()
     train_and_test_model(model, X_train, y_train, X_valid, y_valid)
-    display_augmented_and_original(image_paths, y_train)
+    display_augmented_and_original(X_train, y_train)
 
 
 def plot_balanced_data(balanced_data, centre):
-    hist, _ = np.histogram(balanced_data['steering'], num_bins)
-    plt.bar(centre, hist, width=0.05)
-    plt.plot((np.min(balanced_data['steering']), np.max(balanced_data['steering'])), (samples_per_bin, samples_per_bin))
-    plt.show()
+    fig, ax = plt.subplots()
+    hist, _ = np.histogram(balanced_data["steering"], num_bins)
+    ax.bar(centre, hist, width=0.05)
+    ax.axhline(samples_per_bin, color="tab:orange", label="Bin cap")
+    ax.set(title="Steering after balancing", xlabel="Steering", ylabel="Frames")
+    ax.legend()
+    save_plot(fig, "balanced_steering_distribution.png")
 
 
 def balance_data(data, bins):
