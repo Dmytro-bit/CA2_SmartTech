@@ -2,12 +2,14 @@
 import argparse
 import hashlib
 import shutil
+import shlex
 import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 from vast_instance import rental, wait_for_ssh
@@ -45,38 +47,54 @@ def run_training(ssh, remote, log_path):
             raise RuntimeError(f"Remote training failed. See {log_path}")
 
 
-def download_model(ssh, remote, folder):
-    partial = folder / (MODEL + ".part")
+def download_file(ssh, remote, folder, name):
+    output = folder / name
+    output.parent.mkdir(exist_ok=True, parents=True)
+    remote_path = shlex.quote(f"{remote}/{name}")
+    partial = output.with_suffix(output.suffix + ".part")
     with partial.open("wb") as out:
-        subprocess.run([*ssh, f"cat {remote}/{MODEL}"], stdout=out, check=True)
-    checksum = subprocess.check_output([*ssh, f"sha256sum {remote}/{MODEL}"], text=True)
+        subprocess.run([*ssh, f"cat -- {remote_path}"], stdout=out, check=True)
+    checksum = subprocess.check_output([*ssh, f"sha256sum -- {remote_path}"], text=True)
     with partial.open("rb") as model:
         digest = hashlib.file_digest(model, "sha256").hexdigest()
     if not partial.stat().st_size or checksum.split()[:1] != [digest]:
-        raise RuntimeError("Downloaded model failed checksum verification")
-    output = partial.rename(folder / MODEL)
-    print(f"Trained model: {output}", flush=True)
+        raise RuntimeError(f"Checksum verification failed for {name}")
+    partial.rename(output)
 
 
 def train(ssh, folder, inputs):
     remote = f"/workspace/CA2_SmartTech/runs/{folder.name}"
     upload_inputs(ssh, remote, inputs)
     run_training(ssh, remote, folder / "training.log")
-    download_model(ssh, remote, folder)
+    download_file(ssh, remote, folder, MODEL)
+    print(f"Trained model: {folder / MODEL}", flush=True)
+    names = subprocess.check_output(
+        [*ssh, f"cd {remote}/plots && find . -maxdepth 1 -type f -name '*.png' -printf '%f\\0'"]
+    )
+    for entry in names.split(b"\0"):
+        if entry:
+            name = entry.decode()
+            if Path(name).name != name or not name.endswith(".png"):
+                raise ValueError(f"Unexpected plot filename: {name!r}")
+            download_file(ssh, remote, folder, f"plots/{name}")
+    print(f"Plots: {folder / 'plots'}", flush=True)
 
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--create", type=int, metavar="OFFER_ID",
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--instance", type=int, metavar="INSTANCE_ID",
+                       help="wait for an existing Ubuntu rental and train on it; leave it running")
+    modes.add_argument("--create", type=int, metavar="OFFER_ID",
                         help="rent this offer with 40 GB of disk and destroy it on exit")
     parser.add_argument("destination", nargs="?", metavar="USER@HOST")
     parser.add_argument("port", type=int, nargs="?")
     args = parser.parse_args()
-    if args.create is None:
+    if args.create is None and args.instance is None:
         if not args.destination or not args.port or not 1 <= args.port <= 65535:
-            parser.error("supply USER@HOST PORT or --create OFFER_ID")
-    elif args.create < 1 or args.destination or args.port is not None:
-        parser.error("--create takes a positive offer ID and no SSH destination")
+            parser.error("supply USER@HOST PORT or --create OFFER_ID or --instance INSTANCE_ID")
+    elif (args.create if args.instance is None else args.instance) < 1 or args.destination or args.port is not None:
+        parser.error("supply a positive ID without a separate SSH destination")
 
     return args
 
@@ -96,14 +114,15 @@ def main():
     runs = ROOT / "runs"
     runs.mkdir(exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix=time.strftime("vast-%Y%m%dT%H%M%SZ-", time.gmtime()), dir=runs))
-    if args.create is None:
+    if args.create is None and args.instance is None:
         train([*ssh, "-p", str(args.port), "--", args.destination], folder, inputs)
         return
 
     cli = ["vastai"] if shutil.which("vastai") else ["uvx", "vastai"]
     if not shutil.which(cli[0]):
         raise ValueError("Install vastai or uvx to rent an instance")
-    with rental(cli, args.create, folder) as instance:
+    lifecycle = nullcontext(str(args.instance)) if args.instance else rental(cli, args.create, folder)
+    with lifecycle as instance:
         ssh.extend(["-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={folder}/known_hosts"])
         connection = wait_for_ssh(cli, instance, ssh)
         subprocess.run([*connection, "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && "

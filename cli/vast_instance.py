@@ -10,6 +10,34 @@ from contextlib import contextmanager
 IMAGE = "ubuntu:24.04"
 
 
+def instance_info(cli, instance):
+    """Return CLI status JSON, or an empty dict if the lookup was inconclusive."""
+    result = subprocess.run([*cli, "show", "instance", instance, "--raw"],
+                            capture_output=True, text=True)
+    if result.returncode == 0:
+        try:
+            row = json.loads(result.stdout)
+        except ValueError:
+            return {}
+        if isinstance(row, dict):
+            return row
+    return {}
+
+
+def destroy_rental(cli, instance):
+    print(f"Destroying instance {instance}", flush=True)
+    for _ in range(3):
+        subprocess.run([*cli, "destroy", "instance", instance, "--yes"],
+                       stdin=subprocess.DEVNULL)
+        for _ in range(3):
+            info = instance_info(cli, instance)
+            if info == {"instances": None} or info.get("actual_status") == "destroyed":
+                print(f"Confirmed removal of instance {instance}", flush=True)
+                return
+            time.sleep(2)
+    raise RuntimeError(f"Cleanup unconfirmed. Check: uvx vastai show instance {instance}")
+
+
 @contextmanager
 def rental(cli, offer, folder):
     label = folder.name
@@ -31,42 +59,35 @@ def rental(cli, offer, folder):
         raise
     try:
         if response.get("success") is False or result.returncode:
-            raise RuntimeError(f"Vast.ai reported a failed creation for contract {instance}.")
+            print(f"Creation unconfirmed for contract {instance}. Checking Vast.ai...", flush=True)
+            for _ in range(12):
+                if str(instance_info(cli, instance).get("id")) == instance:
+                    break
+                time.sleep(5)
+            else:
+                raise RuntimeError(f"Vast.ai did not confirm contract {instance} for offer {offer}.")
         print(f"Created instance {instance}. Waiting for SSH.", flush=True)
         yield instance
     finally:
-        print(f"Destroying instance {instance}", flush=True)
-        for attempt in range(3):
-            if subprocess.run([*cli, "destroy", "instance", instance]).returncode == 0:
-                break
-            if attempt < 2:
-                time.sleep(2)
-        else:
-            raise RuntimeError(f"Cleanup unconfirmed. Run: uvx vastai destroy instance {instance}")
+        destroy_rental(cli, instance)
 
 
 def wait_for_ssh(cli, instance, ssh):
     deadline = time.monotonic() + 900
     last_status = ""
     while time.monotonic() < deadline:
-        status = subprocess.run([*cli, "show", "instance", instance, "--raw"],
-                                capture_output=True, text=True)
-        if status.returncode == 0:
-            try:
-                info = json.loads(status.stdout)
-            except ValueError:
-                info = {}
-            if isinstance(info, dict):
-                state = info.get("actual_status")
-                message = str(info.get("status_msg") or "")
-                summary = f"{state or 'pending'} {message}".strip()
-                if summary != last_status:
-                    print(f"Instance {instance}: {summary}", flush=True)
-                    last_status = summary
-                if state in ("exited", "offline", "error") or any(
-                    reason in message.lower() for reason in ("manifest unknown", "pull access denied")
-                ):
-                    raise RuntimeError(f"Instance startup failed: {summary}")
+        info = instance_info(cli, instance)
+        if info:
+            state = info.get("actual_status")
+            message = str(info.get("status_msg") or "")
+            summary = f"{state or 'pending'} {message}".strip()
+            if summary != last_status:
+                print(f"Instance {instance}: {summary}", flush=True)
+                last_status = summary
+            if state in ("exited", "offline", "error") or any(
+                reason in message.lower() for reason in ("manifest unknown", "pull access denied")
+            ):
+                raise RuntimeError(f"Instance startup failed: {summary}")
         url = subprocess.run([*cli, "ssh-url", instance], capture_output=True, text=True)
         match = re.fullmatch(r"ssh://(root@[\w.-]+):([0-9]+)/?", url.stdout.strip())
         if url.returncode == 0 and match:
