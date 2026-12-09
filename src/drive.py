@@ -12,7 +12,7 @@ import numpy as np
 import cv2
 
 SPEED_LIMIT = 10
-MODEL = load_model(Path(__file__).resolve().parents[1] / "runs/basic_augmented_nvidia_model.keras", compile=False)
+MODEL = load_model(Path(__file__).resolve().parents[1] / "runs/vast-20261209T211958Z-02pmfk8y/basic_augmented_nvidia_model.keras", compile=False)
 num_outputs = MODEL.output_shape[-1]
 
 def img_preprocess(img):
